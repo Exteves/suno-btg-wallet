@@ -18,6 +18,7 @@ import { ResponseRecorder, checkAuthenticated, collectSuno, installGuard, onLogi
 import { collectReportContents } from './suno-kb/content.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { openBrowser, displayState } from './suno-kb/diagnostics.js';
+import { writeSessionMeta, forgetSessionMeta } from './suno-kb/session-meta.js';
 
 process.umask(0o077);
 const EXIT = { captured: 0, failed: 1, partial: 2, login: 3, locked: 4 };
@@ -85,7 +86,7 @@ try {
     db: { type: 'string', default: 'privado/suno-conhecimento.sqlite' },
     full: { type: 'boolean' }, trigger: { type: 'string', default: 'manual' },
     'browser-path': { type: 'string' }, headless: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
-    'wait-login': { type: 'string' },
+    'wait-login': { type: 'string' }, relogin: { type: 'boolean' },
     reindex: { type: 'boolean' },
     'content-only': { type: 'boolean' }, 'content-limit': { type: 'string' },
   } });
@@ -93,6 +94,7 @@ try {
     console.log('Uso: npm run daily [-- --full] [--db privado/suno-conhecimento.sqlite] [--config suno-daily.config.json]');
     console.log('--reindex recalcula itens e observações a partir das respostas brutas já gravadas (sem navegador).');
     console.log('--wait-login N espera até N minutos pelo login manual na janela, sem terminal interativo.');
+    console.log('--relogin ignora a sessão salva e abre o login (renova os 7 dias do login da Suno antes de expirar).');
     console.log('--full percorre novamente todas as páginas de relatórios e eventos, não só as novidades.');
     console.log('--content-only baixa só o conteúdo pendente dos relatórios (carga inicial: npm run daily:conteudo).');
     console.log('--content-limit N limita quantos conteúdos de relatório baixar nesta execução (0 desliga).');
@@ -102,7 +104,7 @@ try {
   if (!['manual', 'timer'].includes(values.trigger)) throw new AppError('CLI_USAGE');
   trigger = values.trigger;
   dbPath = values.db;
-  const waitLoginMinutes = values['wait-login'] === undefined ? 0 : Number(values['wait-login']);
+  const waitLoginMinutes = values['wait-login'] === undefined ? (values.relogin ? 15 : 0) : Number(values['wait-login']);
   if (!Number.isInteger(waitLoginMinutes) || waitLoginMinutes < 0 || waitLoginMinutes > 30) throw new AppError('CLI_USAGE');
   let config;
   try { config = await loadDailyConfig(values.config); } catch { throw new AppError('CONFIG_INVALID'); }
@@ -126,8 +128,9 @@ try {
     const keyring = new SecretServiceKeyring();
     await keyring.check();
     const vault = new SessionVault(privatePath('privado/auth/suno.session.enc.json'), keyring, { ttlMs: config.sessionTtlHours * 3600000 });
-    const restored = await vault.load();
-    log(restored.reason === 'restored' ? 'Sessão descriptografada em memória.' : restored.reason === 'expired' ? 'Sessão local expirada.' : 'Sem sessão salva.');
+    const restored = values.relogin ? { reason: 'relogin', state: null } : await vault.load();
+    if (values.relogin) log('Login antecipado: a sessão salva não será usada.');
+    else log(restored.reason === 'restored' ? 'Sessão descriptografada em memória.' : restored.reason === 'expired' ? 'Sessão local expirada.' : 'Sem sessão salva.');
     store = new KnowledgeStore(privatePath(values.db));
     const abandoned = store.abandonRunning();
     if (abandoned.length) log(`Execução(ões) ${abandoned.join(', ')} interrompida(s) sem encerrar (processo morto); marcada(s) como falha.`);
@@ -147,6 +150,15 @@ try {
     const recorder = new ResponseRecorder({ store, full: !!values.full, log });
     recorder.attach(page);
     const sessionConfig = { baseUrl: config.baseUrl, sessionLocalStorageKeys: config.sessionLocalStorageKeys };
+    // The vault keeps the session; the metadata file only when the login expires.
+    const metaPath = privatePath('privado/auth/suno.session.meta.json');
+    const saveSession = async state => {
+      const filtered = filterSessionState(state, sessionConfig);
+      await vault.save(filtered);
+      const meta = writeSessionMeta(metaPath, filtered);
+      return meta;
+    };
+    const forgetSession = async () => { await vault.forget(); forgetSessionMeta(metaPath); };
 
     // Report contents: direct GETs with the session headers the page itself
     // just used (memory only). Reopening /relatorios makes the app renew them.
@@ -204,7 +216,7 @@ try {
       authenticated = await checkAuthenticated(page, recorder, config);
     }
     if (!authenticated) {
-      if (restored.state) await vault.forget();
+      if (restored.state) await forgetSession();
       store.start(values.trigger);
       store.issue('LOGIN_REQUIRED', 'Sessão ausente, expirada ou revogada.');
       store.finish('login_required', {});
@@ -212,7 +224,7 @@ try {
       log('Login necessário: execute `npm run daily` em um terminal e autentique no navegador.');
       process.exitCode = EXIT.login;
     } else if (contentOnly) {
-      await vault.save(filterSessionState(await context.storageState(), sessionConfig));
+      await saveSession(await context.storageState());
       const runId = store.start(values.trigger);
       log(`Execução ${runId}: somente conteúdo de relatórios.`);
       await installGuard(context, config, (shape, method) => store.inventory(shape, method, 'blocked', null));
@@ -227,13 +239,13 @@ try {
       const summary = { content: content.stats, contentTotals: store.contentCounts(config.reportsSince) };
       store.finish(status, summary);
       finished = true;
-      if (content.authLost) await vault.forget();
-      else if (!shuttingDown) await context.storageState().then(state => vault.save(filterSessionState(state, sessionConfig))).catch(() => {});
+      if (content.authLost) await forgetSession();
+      else if (!shuttingDown) await context.storageState().then(saveSession).catch(() => {});
       console.log(JSON.stringify({ runId, status, ...summary }, null, 2));
       process.exitCode = content.authLost ? EXIT.login : status === 'content_ok' ? EXIT.captured : EXIT.partial;
     } else {
-      await vault.save(filterSessionState(await context.storageState(), sessionConfig));
-      log('Sessão confirmada por resposta autorizada da API e salva criptografada.');
+      const meta = await saveSession(await context.storageState());
+      log(`Sessão confirmada por resposta autorizada da API e salva criptografada. Login da Suno expira em ${meta.login_expires_at || 'data desconhecida'}.`);
       const runId = store.start(values.trigger);
       log(`Execução ${runId} (${store.date}) iniciada${values.full ? ' em modo completo' : ''}.`);
       setStage('coletando páginas');
@@ -262,8 +274,8 @@ try {
       const summary = { ...result.stats, responsesByKind: counts, items: recorder.stats.items, content: content.stats, issues };
       store.finish(status, summary);
       finished = true;
-      if (result.authLost) await vault.forget();
-      else if (!shuttingDown) await context.storageState().then(state => vault.save(filterSessionState(state, sessionConfig))).catch(() => {});
+      if (result.authLost) await forgetSession();
+      else if (!shuttingDown) await context.storageState().then(saveSession).catch(() => {});
       console.log(JSON.stringify({ runId, date: store.date, status, ...summary }, null, 2));
       process.exitCode = result.authLost ? EXIT.login : EXIT[status];
     }

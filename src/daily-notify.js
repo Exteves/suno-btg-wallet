@@ -2,6 +2,7 @@
 // EXIT_STATUS to the collector's exit code (or a signal name on kill/timeout).
 import { privatePath } from './privacy.js';
 import { readHealth, notificationFor } from './suno-kb/health.js';
+import { writeFileSync } from 'node:fs';
 import { notifyWindows } from './windows-notify.js';
 
 let health = null;
@@ -10,5 +11,6 @@ const status = process.env.SERVICE_RESULT === 'timeout' ? 'timeout' : process.en
 const note = notificationFor(status, health);
 if (note) {
   const shown = await notifyWindows(note.title, note.message);
+  try { writeFileSync(privatePath('privado/run/alerta-suno.json'), JSON.stringify({ at: new Date().toISOString(), ...note, delivered: shown }), { mode: 0o600 }); } catch { /* status only */ }
   console.log(`${note.title}: ${note.message}${shown ? '' : ' (notificação do Windows indisponível)'}`);
 }

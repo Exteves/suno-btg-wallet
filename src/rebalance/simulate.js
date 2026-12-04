@@ -82,8 +82,38 @@ function weights(byClass, base) {
   return Object.fromEntries(Object.entries(byClass).map(([k, v]) => [k, { cents: v, pct: base ? Math.round(10000 * v / base) / 100 : 0 }]));
 }
 
-export function simulate({ snapshot, plan, proposal, decisions = [] }) {
+const dayDiff = (later, earlier) => Math.round((Date.parse(`${later}T00:00:00Z`) - Date.parse(`${earlier}T00:00:00Z`)) / 86400000);
+
+// Data freshness: an old BTG photo, a price from another day, or a Suno thesis
+// older than the collection in use make the plan mix moments. Only checked
+// when the caller passes context (the CLI always does).
+export const FRESHNESS = { snapshotDays: 3, sunoDays: 2 };
+function freshness(context, snapshot, proposal, issues) {
+  if (!context?.as_of) return;
+  const asOf = context.as_of;
+  const age = dayDiff(asOf, snapshot.position_date);
+  if (age > FRESHNESS.snapshotDays) issue(issues, 'SNAPSHOT_STALE', { days: age, position_date: snapshot.position_date });
+  for (const buy of proposal.buys || []) {
+    if (buy.price_kind === 'position_implied' || buy.price_kind === 'ceiling') continue;
+    if (!buy.price_date) issue(issues, 'PRICE_UNDATED', { instrument: String(buy.instrument).toUpperCase() });
+    else if (buy.price_date < asOf) issue(issues, 'PRICE_STALE', { instrument: String(buy.instrument).toUpperCase(), price_date: buy.price_date, days: dayDiff(asOf, buy.price_date) });
+  }
+  const latest = context.suno?.latest;
+  if (!latest) return;
+  if (dayDiff(asOf, latest.date) > FRESHNESS.sunoDays) issue(issues, 'SUNO_DATA_STALE', { date: latest.date, days: dayDiff(asOf, latest.date) });
+  if (latest.status === 'partial') issue(issues, 'SUNO_RUN_PARTIAL', { run: latest.id, date: latest.date });
+  if (proposal.suno_run_id === undefined || proposal.suno_run_id === null) issue(issues, 'SUNO_RUN_UNSPECIFIED', { latest: latest.id });
+  else if (proposal.suno_run_id !== latest.id) issue(issues, 'SUNO_RUN_OUTDATED', { used: proposal.suno_run_id, latest: latest.id });
+  for (const buy of proposal.buys || []) {
+    const runs = (buy.evidence || []).map(e => /suno:run=(\d+)/.exec(e)?.[1]).filter(Boolean).map(Number);
+    const old = runs.filter(r => r < latest.id);
+    if (old.length) issue(issues, 'EVIDENCE_OUTDATED', { instrument: String(buy.instrument).toUpperCase(), runs: old, latest: latest.id });
+  }
+}
+
+export function simulate({ snapshot, plan, proposal, decisions = [], context = null }) {
   const issues = [];
+  freshness(context, snapshot, proposal, issues);
   const round = proposal.round || snapshot.position_date;
   const overrides = Object.fromEntries(Object.entries(proposal.classes || {}).map(([k, v]) => [k.toUpperCase(), v]));
   const budget = budgetOf(snapshot, proposal.cash);
@@ -157,9 +187,9 @@ export function simulate({ snapshot, plan, proposal, decisions = [] }) {
   }
   for (const l of lines.filter(x => x.status === 'included' && !x.evidence.length)) issue(issues, 'NO_EVIDENCE', { instrument: l.instrument });
 
-  const input = { snapshot: { id: snapshot.id, total_cents: snapshot.total_cents }, plan: plan.targets, proposal, decisions };
+  const input = { snapshot: { id: snapshot.id, total_cents: snapshot.total_cents }, plan: plan.targets, proposal, decisions, context };
   return {
-    round, snapshot: { id: snapshot.id, position_date: snapshot.position_date, captured_at: snapshot.captured_at },
+    round, as_of: context?.as_of ?? null, snapshot: { id: snapshot.id, position_date: snapshot.position_date, captured_at: snapshot.captured_at },
     suno_run_id: proposal.suno_run_id ?? null,
     input_hash: createHash('sha256').update(JSON.stringify(input)).digest('hex').slice(0, 16),
     budget, base_cents: base,
@@ -179,6 +209,14 @@ const ISSUE_TEXT = {
   PRICE_MISSING: i => `${i.instrument}: sem preço`, QUANTITY_MISSING: i => `${i.instrument}: sem quantidade ou valor`,
   LOT_VIOLATION: i => `${i.instrument}: quantidade ${i.quantity} fora do lote (${i.step})`,
   BELOW_MINIMUM: i => `${i.instrument}: abaixo do mínimo (${brl(i.min)})`,
+  SNAPSHOT_STALE: i => `foto BTG de ${i.position_date} (${i.days} dias): rode npm run btg:carteira antes de decidir`,
+  PRICE_UNDATED: i => `${i.instrument}: preço sem data`,
+  PRICE_STALE: i => `${i.instrument}: preço de ${i.price_date} (${i.days} dia(s) atrás), confira a cotação de hoje`,
+  SUNO_DATA_STALE: i => `última coleta Suno é de ${i.date} (${i.days} dias)`,
+  SUNO_RUN_PARTIAL: i => `coleta Suno ${i.run} (${i.date}) veio parcial: confira se o ativo está na seção coletada`,
+  SUNO_RUN_UNSPECIFIED: i => `proposta sem suno_run_id (a mais recente é ${i.latest})`,
+  SUNO_RUN_OUTDATED: i => `proposta usa a coleta Suno ${i.used}; a mais recente é ${i.latest}`,
+  EVIDENCE_OUTDATED: i => `${i.instrument}: evidência de coleta(s) ${i.runs.join(', ')}, anterior(es) à ${i.latest}; refaça com carteira:evidencia`,
   UNCLASSIFIED_BUY: i => `${i.instrument}: informe asset_class (…11 pode ser FII, ETF ou unit)`,
   UNCLASSIFIED_POSITIONS: i => `posições sem classe do plano: ${brl(i.cents)} (informe "classes" na proposta)`,
 };
@@ -186,7 +224,7 @@ const STATUS = { included: 'no plano', pending: 'PENDENTE (decisão do usuário)
 
 export function formatSimulation(r) {
   const out = [];
-  out.push(`Simulação ${r.round} — foto BTG #${r.snapshot.id} (${r.snapshot.position_date})${r.suno_run_id ? `, Suno execução ${r.suno_run_id}` : ''} [${r.input_hash}]`);
+  out.push(`Simulação ${r.round}${r.as_of ? ` em ${r.as_of}` : ''} — foto BTG #${r.snapshot.id} (${r.snapshot.position_date})${r.suno_run_id ? `, Suno execução ${r.suno_run_id}` : ''} [${r.input_hash}]`);
   out.push('\nOrçamento');
   for (const l of r.budget.lines) out.push(`  ${l.label.padEnd(48)} ${brl(l.cents).padStart(14)}${l.note ? ` (${brl(l.note)} ignorado)` : ''}`);
   out.push(`  ${'Disponível para aportes'.padEnd(48)} ${brl(r.budget.cents).padStart(14)}`);

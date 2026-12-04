@@ -4,7 +4,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, statSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { privatePath } from './privacy.js';
-import { readHealth, STALE_HOURS } from './suno-kb/health.js';
+import { readHealth, alertFor, STALE_HOURS } from './suno-kb/health.js';
+import { readSessionMeta } from './suno-kb/session-meta.js';
+import { readFileSync } from 'node:fs';
 import { loadDailyConfig } from './suno-kb/config.js';
 
 const fmt = at => at ? new Date(at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : '—';
@@ -24,6 +26,7 @@ for (const r of health.recent) {
 }
 const hours = Math.round(health.hoursSinceData);
 console.log(`\nÚltima coleta com dados: ${fmt(health.lastData)}${health.stale ? `  ⚠ há mais de ${STALE_HOURS}h` : ` (há ${hours}h)`}`);
+if (health.missingDates.length) console.log(`Dias sem coleta (últimos 14): ${health.missingDates.map(d => d.slice(8, 10) + '/' + d.slice(5, 7)).join(', ')}`);
 console.log(`Base: ${health.totals.reports} relatórios; no último dia, ${health.totals.wallet_positions} posições de carteira, `
   + `${health.totals.coverage_daily} ativos na cobertura, ${health.totals.funds_daily} fundos. SQLite ${mb(health.dbBytes)}.`);
 
@@ -45,8 +48,16 @@ const task = run('/mnt/c/Windows/System32/schtasks.exe', ['/Query', '/TN', 'Suno
 console.log(`Tarefa do Windows que mantém o WSL ativo: ${task ? 'instalada' : 'não encontrada — rode "npm run schedule:windows"'}`);
 
 const vaultPath = privatePath('privado/auth/suno.session.enc.json');
-if (existsSync(vaultPath)) {
-  const saved = statSync(vaultPath).mtime;
-  console.log(`Sessão Suno: salva em ${fmt(saved)}; expira localmente em ${fmt(new Date(saved.getTime() + config.sessionTtlHours * 3600000))}`
-    + ' se nenhuma coleta a renovar (a Suno pode revogá-la antes).');
-} else console.log('Sessão Suno: nenhuma salva — rode "npm run daily" num terminal e faça login.');
+const meta = readSessionMeta(privatePath('privado/auth/suno.session.meta.json'));
+if (!existsSync(vaultPath)) console.log('Sessão Suno: nenhuma salva — rode "npm run suno:login" num terminal.');
+else if (meta?.login_expires_at) {
+  const hours = (new Date(meta.login_expires_at) - Date.now()) / 3600000;
+  console.log(`Sessão Suno: login expira em ${fmt(meta.login_expires_at)} (${hours <= 0 ? 'EXPIRADO' : hours < 48 ? `faltam ${Math.round(hours)}h — renove com "npm run suno:login"` : `${Math.floor(hours / 24)} dias`}). `
+    + 'São 7 dias a partir do login; a coleta diária não estende.');
+} else console.log(`Sessão Suno: salva em ${fmt(statSync(vaultPath).mtime)}; data de expiração do login desconhecida até a próxima coleta.`);
+const alert = alertFor(health, meta);
+if (alert) console.log(`⚠ ${alert.title}: ${alert.message}`);
+try {
+  const last = JSON.parse(readFileSync(privatePath('privado/run/alerta-suno.json'), 'utf8'));
+  console.log(`Último alerta: ${fmt(last.at)} "${last.title}"${last.delivered ? '' : ' — NÃO entregue no Windows (nova tentativa no próximo horário)'}`);
+} catch { /* no alert yet */ }

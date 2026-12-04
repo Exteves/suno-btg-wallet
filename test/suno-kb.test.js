@@ -317,3 +317,30 @@ test('runs left running by a killed process are closed as failed', () => {
   assert.deepEqual(store.abandonRunning(), []);
   store.close();
 });
+
+// --- Session expiry and insistent alerts ---
+import { loginExpiry } from '../src/suno-kb/session-meta.js';
+import { alertFor, missingDates } from '../src/suno-kb/health.js';
+
+test('login expiry comes from the idToken cookie attribute only', () => {
+  const state = { cookies: [{ name: 'x.y.idToken', expires: 1765457536 }, { name: 'x.y.refreshToken', expires: -1 }, { name: 'route', expires: 1 }] };
+  assert.equal(new Date(loginExpiry(state)).toISOString(), '2025-12-11T12:52:16.000Z');
+  assert.equal(loginExpiry({ cookies: [{ name: 'route', expires: 5 }] }), null);
+});
+
+test('alerts: login required, expiring soon, late data, or nothing', () => {
+  const now = new Date('2026-12-10T12:00:00Z');
+  const ok = { recent: [{ status: 'captured' }], hoursSinceData: 10 };
+  assert.equal(alertFor(ok, { login_expires_at: '2026-12-20T00:00:00Z' }, now), null);
+  assert.equal(alertFor(ok, { login_expires_at: '2026-12-11T12:52:16Z' }, now).level, 'expiring');
+  assert.match(alertFor(ok, { login_expires_at: '2026-12-11T12:52:16Z' }, now).title, /25h/);
+  assert.equal(alertFor(ok, { login_expires_at: '2026-12-09T00:00:00Z' }, now).level, 'login');
+  assert.equal(alertFor({ recent: [{ status: 'login_required' }], hoursSinceData: 80 }, { login_expires_at: '2026-12-20T00:00:00Z' }, now).level, 'login');
+  assert.equal(alertFor(ok, null, now).level, 'login');
+  assert.equal(alertFor({ recent: [{ status: 'failed' }], hoursSinceData: 50 }, { login_expires_at: '2026-12-20T00:00:00Z' }, now).level, 'stale');
+});
+
+test('missing collection days skip today and days before the first collection', () => {
+  const now = new Date('2026-12-04T15:00:00Z');
+  assert.deepEqual(missingDates(['2026-11-29', '2026-11-30', '2026-12-03'], now, 7), ['2026-12-01', '2026-12-02']);
+});

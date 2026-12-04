@@ -46,6 +46,30 @@ RandomizedDelaySec=10min
 WantedBy=timers.target
 UNIT
 
+# Alerta insistente: login expirado/expirando ou dados atrasados. Repete a
+# notificação do Windows (e tenta de novo se ela falhar) até a causa sumir.
+cat > "$UNIT_DIR/suno-alerta.service" <<UNIT
+[Unit]
+Description=Alerta da coleta Suno (login e atraso)
+
+[Service]
+Type=oneshot
+WorkingDirectory=$PROJECT
+ExecStart=$NODE $PROJECT/src/suno-alert.js
+UNIT
+
+cat > "$UNIT_DIR/suno-alerta.timer" <<UNIT
+[Unit]
+Description=Verifica login e atraso da coleta Suno
+
+[Timer]
+OnCalendar=*-*-* 09,12,15,18,21:00:00
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target
+UNIT
+
 systemctl --user daemon-reload
-systemctl --user enable --now suno-daily.timer
-systemctl --user list-timers suno-daily.timer --no-pager
+systemctl --user enable --now suno-daily.timer suno-alerta.timer
+systemctl --user list-timers 'suno-*' --no-pager

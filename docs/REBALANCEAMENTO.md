@@ -31,6 +31,17 @@ lê `privado/btg-carteira.sqlite`, `privado/suno-conhecimento.sqlite` e
 - `input_hash` identifica a combinação de foto, metas, proposta e decisões: mesma
   entrada, mesmo resultado.
 
+## Dados velhos
+
+O CLI passa a data de hoje (`as_of`) e a coleta Suno mais recente. A simulação
+avisa (e sai com código 2) quando: a foto BTG tem mais de 3 dias
+(`SNAPSHOT_STALE`); um preço não tem data ou é de outro dia (`PRICE_UNDATED`,
+`PRICE_STALE`); a coleta Suno tem mais de 2 dias (`SUNO_DATA_STALE`) ou veio
+parcial (`SUNO_RUN_PARTIAL`); a proposta não diz qual coleta usou ou usa uma
+anterior (`SUNO_RUN_UNSPECIFIED`, `SUNO_RUN_OUTDATED`); a evidência de um aporte
+vem de coleta anterior à mais recente (`EVIDENCE_OUTDATED`: tese antiga com
+cotação nova). Sem contexto (cenários de avaliação), não há checagem de datas.
+
 ## Fichas de evidência
 
 Status Suno: `recomendada`, `somente_observacao` (lista de observação, não é

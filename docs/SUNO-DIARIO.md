@@ -52,6 +52,22 @@ Códigos de saída: 0 completo, 2 parcial (dados gravados com avisos), 3 login
 necessário (rode `npm run daily` num terminal), 4 outra coleta em andamento, 1 falha.
 O chaveiro precisa estar desbloqueado na sessão Linux.
 
+### Login da Suno e alertas
+
+O login da Suno vale **7 dias a partir do momento em que você entra**; a coleta
+diária não estende esse prazo (o cookie `….idToken` nasce com a data fixa). A data
+fica em `privado/auth/suno.session.meta.json` (só a data, lida do atributo de
+expiração do cookie) e aparece no `npm run daily:status`.
+
+- `npm run suno:login`: login antecipado. Ignora a sessão salva, abre o login,
+  espera até 15 min e já faz a coleta. Renova os 7 dias.
+- `suno-alerta.timer` (9h, 12h, 15h, 18h e 21h) repete a notificação do Windows
+  enquanto o login estiver expirado, faltar menos de 48 h para expirar, ou os dados
+  estiverem atrasados há mais de 30 h. Se a notificação falhar (interop do WSL fora
+  do ar, como em 03/12/2026), tenta de novo no horário seguinte; o resultado fica em
+  `privado/run/alerta-suno.json` e no `daily:status`.
+- `daily:status` lista os dias sem coleta das últimas duas semanas.
+
 ### Investigar uma falha
 
 O journal (`journalctl --user -u suno-daily --since today`) registra:

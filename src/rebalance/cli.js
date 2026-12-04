@@ -12,7 +12,7 @@ import { privatePath } from '../privacy.js';
 import { loadDailyConfig } from '../suno-kb/config.js';
 import { simulate, formatSimulation } from './simulate.js';
 import { RebalanceStore, loadSnapshot, loadPlan, reconcile } from './store.js';
-import { evidenceSheet, formatSheet } from './evidence.js';
+import { evidenceSheet, formatSheet, latestSunoRun } from './evidence.js';
 
 process.umask(0o077);
 const PATHS = { btg: 'privado/btg-carteira.sqlite', suno: 'privado/suno-conhecimento.sqlite', plan: 'privado/plano-carteira.json',
@@ -33,7 +33,9 @@ try {
     const proposal = JSON.parse(readFileSync(privatePath(positionals[0]), 'utf8'));
     const snapshot = loadSnapshot(privatePath(PATHS.btg), values.foto ? Number(values.foto) : proposal.snapshot_id ?? null);
     const plan = loadPlan(privatePath(values.plano || proposal.plan || PATHS.plan));
-    const result = simulate({ snapshot, plan, proposal, decisions: store.decisions() });
+    const context = { as_of: proposal.as_of || new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date()),
+      suno: { latest: latestSunoRun(privatePath(PATHS.suno)) } };
+    const result = simulate({ snapshot, plan, proposal, decisions: store.decisions(), context });
     if (values.salvar) store.saveRound(result);
     if (values.json) console.log(JSON.stringify(result, null, 2));
     else {
@@ -41,7 +43,8 @@ try {
       if (values.evidencias) for (const l of result.lines) console.log(`\n${formatSheet(evidenceSheet(privatePath(PATHS.suno), snapshot, l.instrument, { since }))}`);
       if (values.salvar) console.log(`\nRodada ${result.round} salva [${result.input_hash}].`);
     }
-    process.exitCode = result.issues.some(i => /INSUFFICIENT|PRICE|QUANTITY|LOT|UNCLASSIFIED/.test(i.code)) ? 2 : 0;
+    // 2 = needs attention before buying (money, prices, classes or stale data).
+    process.exitCode = result.issues.some(i => /INSUFFICIENT|PRICE|QUANTITY|LOT|UNCLASSIFIED|STALE|OUTDATED|PARTIAL|UNSPECIFIED/.test(i.code)) ? 2 : 0;
   } else if (command === 'evidencia') {
     const snapshot = loadSnapshot(privatePath(PATHS.btg));
     const sheets = positionals.map(t => evidenceSheet(privatePath(PATHS.suno), snapshot, t, { since }));

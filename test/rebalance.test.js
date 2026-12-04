@@ -161,3 +161,18 @@ test('eval counts financial error in cents', () => {
   const r = grade(scenario, scenario.samples.bad);
   assert.equal(r.metrics.financial_error_cents, 250000 + 250000);
 });
+
+test('freshness: old photo, undated or old prices, outdated Suno run and old evidence are flagged', () => {
+  const proposal = { round: 'R', suno_run_id: 7, buys: [
+    quote('AAAA3', 10, 15, { price_date: '2026-01-10', evidence: ['suno:run=7/wallet=valor-recomendada/asset=AAAA3'] }),
+    quote('BBBB3', 10, 20, { price_date: '2026-01-08', evidence: ['suno:run=5/wallet=valor-recomendada/asset=BBBB3'] }),
+    quote('FIIA11', 1, 100)] };
+  const fresh = { as_of: '2026-01-10', suno: { latest: { id: 7, date: '2026-01-10', status: 'captured' } } };
+  const codes = r => r.issues.map(i => i.code).sort();
+  assert.deepEqual(codes(simulate({ snapshot, plan, proposal, context: fresh })), ['EVIDENCE_OUTDATED', 'PRICE_STALE', 'PRICE_UNDATED']);
+  const later = { as_of: '2026-01-15', suno: { latest: { id: 9, date: '2026-01-11', status: 'partial' } } };
+  assert.deepEqual(codes(simulate({ snapshot, plan, proposal, context: later })),
+    ['EVIDENCE_OUTDATED', 'EVIDENCE_OUTDATED', 'PRICE_STALE', 'PRICE_STALE', 'PRICE_UNDATED', 'SNAPSHOT_STALE', 'SUNO_DATA_STALE', 'SUNO_RUN_OUTDATED', 'SUNO_RUN_PARTIAL']);
+  // Without context (e.g. evaluation scenarios) freshness is not judged.
+  assert.deepEqual(simulate({ snapshot, plan, proposal }).issues, []);
+});

@@ -73,6 +73,14 @@ export function sunoEvidence(db, ticker, { since = null, reports = 5, events = 6
   };
 }
 
+export function latestSunoRun(sunoPath) {
+  const db = new DatabaseSync(sunoPath, { readOnly: true });
+  try {
+    const row = db.prepare(`SELECT d.run_id id, d.collection_date date, r.status FROM daily_runs d JOIN runs r ON r.id=d.run_id ORDER BY d.collection_date DESC LIMIT 1`).get();
+    return row ? { ...row } : null;
+  } finally { db.close(); }
+}
+
 export function btgEvidence(snapshot, ticker) {
   const t = ticker.toUpperCase();
   const p = snapshot.positions.find(x => String(x.ticker).toUpperCase() === t);

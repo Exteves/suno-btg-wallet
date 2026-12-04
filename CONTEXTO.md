@@ -1,5 +1,17 @@
 # Contexto — 2026-11-02
 
+## Sessão Suno, alertas e dados velhos — 2026-12-04
+
+Queda de 01/12 (execuções 18–22 login_required): o login da Suno dura 7 dias fixos
+(cookie ….idToken com expiração fixa; login 04/12 12:52 UTC → 11/12 12:52 UTC); a
+coleta não estende. Em 03/12 o WSLg caiu (DISPLAY_UNAVAILABLE nas 3 tentativas) e a
+notificação do Windows falhou. Criados: session-meta (só a data de expiração, em
+privado/auth/suno.session.meta.json), `npm run suno:login` (daily --relogin),
+suno-alert.js + suno-alerta.timer (9/12/15/18/21h, insistente, refaz notificação
+que falhou), dias sem coleta no daily:status. Simulador ganhou checagens de
+frescor (foto >3 dias, preço sem data/de outro dia, coleta Suno >2 dias, parcial,
+não informada ou anterior, evidência de coleta antiga).
+
 ## Harness de rebalanceamento — 2026-12-04
 
 Pedido do usuário após sugestão de melhorias: simulador reproduzível, evidência
