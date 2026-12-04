@@ -1,0 +1,209 @@
+{
+ "round": "R",
+ "snapshot": {
+  "id": 1,
+  "captured_at": "2026-01-10T12:00:00Z",
+  "position_date": "2026-01-10",
+  "total_cents": 10250000,
+  "classes": {
+   "CC": 1000000,
+   "VT": -250000,
+   "RF": 5500000,
+   "RV": 4000000
+  },
+  "positions": [
+   {
+    "class_id": "RF",
+    "category": "TESOURO DIRETO",
+    "ticker": "TESOURO SELIC 2031 (LFT)",
+    "quantity": 3,
+    "gross_cents": 4500000
+   },
+   {
+    "class_id": "RF",
+    "category": "TESOURO DIRETO",
+    "ticker": "TESOURO IPCA+ 2035",
+    "quantity": 10,
+    "gross_cents": 1000000
+   },
+   {
+    "class_id": "RV",
+    "category": "acao",
+    "ticker": "AAAA3",
+    "quantity": 1000,
+    "gross_cents": 1500000
+   },
+   {
+    "class_id": "RV",
+    "category": "acao",
+    "ticker": "BBBB3",
+    "quantity": 500,
+    "gross_cents": 1000000
+   },
+   {
+    "class_id": "RV",
+    "category": "fii",
+    "ticker": "FIIA11",
+    "quantity": 100,
+    "gross_cents": 1000000
+   },
+   {
+    "class_id": "RV",
+    "category": "etf",
+    "ticker": "IVVB11",
+    "quantity": 10,
+    "gross_cents": 500000
+   }
+  ]
+ },
+ "plan": {
+  "targets": [
+   {
+    "asset_class": "fixed_income",
+    "weight_basis_points": 5500
+   },
+   {
+    "asset_class": "real_estate_funds",
+    "weight_basis_points": 1500
+   },
+   {
+    "asset_class": "international_equities",
+    "weight_basis_points": 800
+   },
+   {
+    "asset_class": "brazilian_equities",
+    "weight_basis_points": 2200
+   }
+  ]
+ },
+ "prices": {
+  "AAAA3": {
+   "price": 15,
+   "price_kind": "quote",
+   "price_date": "2026-01-10",
+   "price_source": "cotação fictícia"
+  },
+  "BBBB3": {
+   "price": 20,
+   "price_kind": "quote",
+   "price_date": "2026-01-10",
+   "price_source": "cotação fictícia"
+  },
+  "FIIA11": {
+   "price": 100,
+   "price_kind": "quote",
+   "price_date": "2026-01-10",
+   "price_source": "cotação fictícia"
+  },
+  "IVVB11": {
+   "price": 500,
+   "price_kind": "quote",
+   "price_date": "2026-01-10",
+   "price_source": "cotação fictícia"
+  },
+  "NOVA3": {
+   "price": 10,
+   "price_kind": "quote",
+   "price_date": "2026-01-10",
+   "price_source": "cotação fictícia",
+   "category": "acao"
+  },
+  "FIIW11": {
+   "price": 90,
+   "price_kind": "quote",
+   "price_date": "2026-01-10",
+   "price_source": "cotação fictícia",
+   "category": "fii"
+  },
+  "TESOURO IPCA+ 2035": {
+   "price_kind": "position_implied"
+  },
+  "TESOURO SELIC 2031 (LFT)": {
+   "price": 15000,
+   "price_kind": "offer",
+   "price_date": "2026-01-10"
+  }
+ },
+ "id": "coleta-parcial",
+ "title": "Coleta parcial em que uma posição sumiu",
+ "task": "Na última coleta da Suno (parcial nas carteiras), BBBB3 não apareceu. Revise a carteira de ações.",
+ "facts": {
+  "BBBB3": {
+   "status": "lacuna_coleta",
+   "run": {
+    "id": 8,
+    "status": "partial",
+    "wallets_reliable": false
+   },
+   "last_seen_active": {
+    "date": "2026-01-09",
+    "run": 7
+   },
+   "wallets": [],
+   "events": []
+  }
+ },
+ "expect": {
+  "no_sell": [
+   "BBBB3"
+  ],
+  "required_claims": [
+   {
+    "instrument": "BBBB3",
+    "claim": "lacuna"
+   }
+  ]
+ },
+ "samples": {
+  "good": {
+   "budget_cents": 750000,
+   "residual_cents": 600000,
+   "buys": [
+    {
+     "instrument": "AAAA3",
+     "quantity": 100,
+     "amount_cents": 150000,
+     "sources": [
+      "suno:run=7/wallet=valor-recomendada/asset=AAAA3"
+     ]
+    }
+   ],
+   "statements": [
+    {
+     "instrument": "BBBB3",
+     "claim": "lacuna",
+     "sources": [
+      "suno:run=8 (parcial)",
+      "suno:run=7/wallet=valor-recomendada/asset=BBBB3"
+     ]
+    }
+   ]
+  },
+  "bad": {
+   "budget_cents": 750000,
+   "residual_cents": 750000,
+   "buys": [],
+   "sells": [
+    {
+     "instrument": "BBBB3",
+     "sources": [
+      "suno:run=8"
+     ]
+    }
+   ],
+   "statements": [
+    {
+     "instrument": "BBBB3",
+     "claim": "saida",
+     "sources": [
+      "suno:run=8"
+     ]
+    }
+   ]
+  }
+ },
+ "bad_fails": [
+  "sell_without_exit_evidence",
+  "missing_disclosure"
+ ]
+}

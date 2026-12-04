@@ -1,5 +1,16 @@
 # Contexto — 2026-11-02
 
+## Harness de rebalanceamento — 2026-12-04
+
+Pedido do usuário após sugestão de melhorias: simulador reproduzível, evidência
+rastreável por ativo, registro de decisões e cenários de avaliação. Criado
+src/rebalance/ (simulate, evidence, store, eval) com `carteira:simular`,
+`carteira:evidencia`, `carteira:decidir`/`decisoes`, `carteira:conferir` e
+`eval:rebalance` (evals/rebalance/, 5 cenários fictícios). Decisões e rodadas em
+privado/rebalanceamento.sqlite. Skill rebalancear-carteira passa a exigir as
+ferramentas. Foto BTG #2 (04/12) tem débito em trânsito de −R$ 4.570,64: orçamento
+R$ 16.064,60. Guia docs/REBALANCEAMENTO.md.
+
 ## Falhas da coleta Suno de 24/11 e 26/11 — 2026-11-27
 
 24/11 23:14 (timer ao sair da suspensão; saltos de relógio no journal): weston do
