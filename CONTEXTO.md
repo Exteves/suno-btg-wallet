@@ -1,5 +1,18 @@
 # Contexto — 2026-11-02
 
+## Desempenho da coleta Suno — 2026-12-05
+
+Cada página batia o limite de 30 s (+30 s por aba): a espera contava escritas
+bloqueadas repetidas e polling pessoal. Agora só leituras de dados (stored/
+unclassified GET) contam; página sem dados espera até settleNoDataMs; imagens/
+fontes/mídia bloqueadas. Execução 25 (navegador): 158 s × ~650 s da 24, contagens
+idênticas. API direta (src/suno-kb/api-mode.js): execução 28 com 79 leituras, 0
+erros, mesmos dados, 69 s; id do usuário vem só do UUID em wallets/user (user/<x>
+também nomeia endpoints como "me"). Logo após (execução 29) a sessão estava
+deslogada, causa desconhecida (API direta, sondas com a mesma sessão ou outra);
+api.enabled=false e concurrency=1 até revalidar após novo login. Correção: a data
+do cookie idToken avança a cada renovação (11/12 → 12/12), não é fixa.
+
 ## Sessão Suno, alertas e dados velhos — 2026-12-04
 
 Queda de 01/12 (execuções 18–22 login_required): o login da Suno dura 7 dias fixos

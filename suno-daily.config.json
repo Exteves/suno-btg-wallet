@@ -13,6 +13,8 @@
   "maxTabsPerPage": 12,
   "settleQuietMs": 2500,
   "settleTimeoutMs": 30000,
+  "settleNoDataMs": 15000,
+  "api": { "enabled": false, "concurrency": 1, "browserEveryDays": 7 },
   "navigationTimeoutMs": 60000,
   "authTimeoutMs": 45000,
   "runTimeoutMinutes": 50,

@@ -1,8 +1,8 @@
-// When the Suno login itself expires. The site keeps the login in cookies
-// named "<…>.idToken", set at login with a fixed 7-day expiry that the daily
-// collection does not extend (seen 2026-11-23 → lost 2026-12-01; login on
-// 2026-12-04 12:52 UTC → cookie expiry 2026-12-11 12:52 UTC). Only the cookie
-// expiry attribute is read: never token contents. The metadata file holds a
+// When the Suno login expires, from the expiry attribute of the "<…>.idToken"
+// cookie (never the token contents). Observed: 7 days ahead of the last token
+// refresh — a collection on 2026-12-05 moved it from 11/12 to 12/12 — so a
+// daily collection normally extends it. The 01/12 logout happened anyway and
+// remains unexplained; the alerts cover both cases. The metadata file holds a
 // date, nothing secret, and stays in privado/auth/.
 import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 

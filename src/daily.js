@@ -16,6 +16,7 @@ import { KnowledgeStore } from './suno-kb/store.js';
 import { classifyEndpoint } from './suno-kb/endpoints.js';
 import { ResponseRecorder, checkAuthenticated, collectSuno, installGuard, onLoginPage } from './suno-kb/collector.js';
 import { collectReportContents } from './suno-kb/content.js';
+import { replayPlan, browserCrawlDue } from './suno-kb/api-mode.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { openBrowser, displayState } from './suno-kb/diagnostics.js';
 import { writeSessionMeta, forgetSessionMeta } from './suno-kb/session-meta.js';
@@ -86,7 +87,7 @@ try {
     db: { type: 'string', default: 'privado/suno-conhecimento.sqlite' },
     full: { type: 'boolean' }, trigger: { type: 'string', default: 'manual' },
     'browser-path': { type: 'string' }, headless: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
-    'wait-login': { type: 'string' }, relogin: { type: 'boolean' },
+    'wait-login': { type: 'string' }, relogin: { type: 'boolean' }, navegador: { type: 'boolean' },
     reindex: { type: 'boolean' },
     'content-only': { type: 'boolean' }, 'content-limit': { type: 'string' },
   } });
@@ -94,6 +95,7 @@ try {
     console.log('Uso: npm run daily [-- --full] [--db privado/suno-conhecimento.sqlite] [--config suno-daily.config.json]');
     console.log('--reindex recalcula itens e observações a partir das respostas brutas já gravadas (sem navegador).');
     console.log('--wait-login N espera até N minutos pelo login manual na janela, sem terminal interativo.');
+    console.log('--navegador força a varredura completa no navegador (sem a API direta).');
     console.log('--relogin ignora a sessão salva e abre o login (renova os 7 dias do login da Suno antes de expirar).');
     console.log('--full percorre novamente todas as páginas de relatórios e eventos, não só as novidades.');
     console.log('--content-only baixa só o conteúdo pendente dos relatórios (carga inicial: npm run daily:conteudo).');
@@ -248,10 +250,15 @@ try {
       log(`Sessão confirmada por resposta autorizada da API e salva criptografada. Login da Suno expira em ${meta.login_expires_at || 'data desconhecida'}.`);
       const runId = store.start(values.trigger);
       log(`Execução ${runId} (${store.date}) iniciada${values.full ? ' em modo completo' : ''}.`);
-      setStage('coletando páginas');
+      const plan = replayPlan(store.db, config.sections);
+      const why = values.navegador ? 'pedida com --navegador' : values.full ? 'modo completo' : !config.api.enabled ? 'API direta desativada'
+        : browserCrawlDue(plan, { everyDays: config.api.browserEveryDays });
+      const mode = why ? 'browser' : 'api';
+      if (why) log(`Varredura no navegador: ${why}.`);
+      setStage(mode === 'api' ? 'coletando pela API direta' : 'coletando páginas');
       let result;
       try {
-        result = await collectSuno({ context, page, config, store, recorder, log,
+        result = await collectSuno({ context, page, config, store, recorder, log, mode, plan,
           onProgress: ({ section, route, page: n }) => log(`[${section}] página ${n}: ${route}`) });
       } catch (error) {
         if (!shuttingDown) throw error;

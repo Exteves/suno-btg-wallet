@@ -54,8 +54,9 @@ O chaveiro precisa estar desbloqueado na sessão Linux.
 
 ### Login da Suno e alertas
 
-O login da Suno vale **7 dias a partir do momento em que você entra**; a coleta
-diária não estende esse prazo (o cookie `….idToken` nasce com a data fixa). A data
+O login da Suno é guardado em cookies cuja data de expiração fica 7 dias à frente
+da última renovação do token; uma coleta normalmente a empurra para frente (05/12:
+de 11/12 para 12/12). Mesmo assim a sessão caiu em 01/12 sem causa conhecida. A data
 fica em `privado/auth/suno.session.meta.json` (só a data, lida do atributo de
 expiração do cookie) e aparece no `npm run daily:status`.
 
@@ -67,6 +68,24 @@ expiração do cookie) e aparece no `npm run daily:status`.
   do ar, como em 03/12/2026), tenta de novo no horário seguinte; o resultado fica em
   `privado/run/alerta-suno.json` e no `daily:status`.
 - `daily:status` lista os dias sem coleta das últimas duas semanas.
+
+### Desempenho (05/12/2026)
+
+Cada página esperava o limite de 30 s (e mais 30 s por aba): a espera contava como
+atividade também escritas bloqueadas que o app repete e consultas periódicas de
+sessão/notificações. Agora só leituras de dados contam, e uma página sem dados
+espera no máximo `settleNoDataMs` (15 s) antes de seguir; imagens, fontes e mídia
+não são baixadas. Resultado medido: 12 páginas em ~2 min em vez de ~11 min, com os
+mesmos dados (contagens idênticas por tipo e carteira). Se a espera ainda bater no
+limite, o journal mostra quais leituras ficaram pendentes.
+
+**API direta** (`api.enabled`, desligada): repete pela API as leituras da última
+varredura completa no navegador, com a sessão em memória, e volta ao navegador se
+algo falhar; varredura completa a cada `api.browserEveryDays`. Testada em 05/12:
+79 leituras, 0 erros, mesmos dados, coleta em ~40 s (69 s com login e conteúdo).
+Logo depois a sessão apareceu deslogada, sem causa identificada (pode ter sido a
+API direta, os testes repetidos ou outra coisa). Fica desligada até nova validação;
+`--navegador` força a varredura completa.
 
 ### Investigar uma falha
 

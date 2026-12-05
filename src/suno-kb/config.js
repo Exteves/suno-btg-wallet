@@ -28,6 +28,12 @@ export async function loadDailyConfig(path) {
   if (config.reportsSince !== undefined && (typeof config.reportsSince !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(config.reportsSince)
     || Number.isNaN(Date.parse(config.reportsSince)))) throw new Error('reportsSince');
   config.reportsSince ??= null;
+  // A page that has loaded no data yet keeps waiting up to this long.
+  config.settleNoDataMs ??= 15000;
+  if (!positive(config.settleNoDataMs)) throw new Error('settleNoDataMs');
+  // Direct API mode (see api-mode.js); a browser crawl every browserEveryDays.
+  const api = config.api = { enabled: true, concurrency: 3, browserEveryDays: 7, ...config.api };
+  if (typeof api.enabled !== 'boolean' || !positive(api.concurrency) || api.concurrency > 6 || !positive(api.browserEveryDays)) throw new Error('api');
   // Report contents: a few hundred per daily run; `daily:conteudo` drains the backlog.
   const content = config.content = { maxPerRun: 300, maxPerContentRun: 10000, contentRunTimeoutMinutes: 300, refreshMinutes: 15,
     maxAttempts: 3, pdfDir: 'privado/relatorios/pdf', ...config.content };

@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { maySend, safeReadUrl, unsafeControlLabel } from '../policy.js';
 import { diagnosticPath, redact } from '../privacy.js';
 import { scopeOf } from './normalize.js';
+import { collectViaApi } from './api-mode.js';
 import { classifyEndpoint, storedUrl, paginationOf, nextPageUrl, bulkUrl, CUMULATIVE_KINDS, GATEWAY_HOST } from './endpoints.js';
 
 const LOGIN_HOST = 'login.suno.com.br';
@@ -33,11 +34,15 @@ export async function installGuard(context, config, onBlock) {
       const url = new URL(request.url());
       if (request.method() === 'POST' && url.hostname === GATEWAY_HOST && !url.search && ALLOWED_POSTS.has(url.pathname)) return route.fallback();
     } catch { /* falls through to the policy */ }
+    // Images, fonts and media carry no data we keep: not downloading them makes
+    // pages lighter. They are not counted as blocked requests.
+    if (HEAVY_RESOURCES.has(request.resourceType())) return route.abort('blockedbyclient');
     if (maySend(request, policy)) return route.fallback();
     onBlock(diagnosticPath(request.url()), request.method(), request.resourceType());
     return route.abort('blockedbyclient');
   });
 }
+const HEAVY_RESOURCES = new Set(['image', 'font', 'media']);
 
 // Playwright body/header reads can stall when the page navigates away.
 const within = (promise, ms, fallback) => Promise.race([promise.catch(() => fallback), sleep(ms).then(() => fallback)]);
@@ -57,16 +62,40 @@ export class ResponseRecorder {
     this.stats = { stored: 0, items: 0, failed: 0, ignored: 0, httpErrors: 0 };
     this.log = log;
     this.ingestions = [];
+    this.dataResponses = 0;   // stored-kind responses seen (for settle)
+    this.userId = null;       // in memory only: fills {user} when replaying URLs
   }
 
   attach(page) {
     page.on('request', request => {
-      if (this.isGateway(request)) { this.pending.add(request); this.lastActivity = Date.now(); }
+      if (this.isGateway(request)) this.noteUser(request.url());
+      if (this.isTracked(request)) { this.pending.add(request); this.lastActivity = Date.now(); }
     });
     const done = request => { if (this.pending.delete(request)) this.lastActivity = Date.now(); };
     page.on('requestfinished', done);
     page.on('requestfailed', done);
-    page.on('response', response => { this.ingestions.push(this.onResponse(response).catch(() => { this.stats.failed++; })); });
+    page.on('response', response => {
+      if (this.isTracked(response.request()) && classifyEndpoint(response.request().url(), 'GET').decision === 'stored') this.dataResponses++;
+      this.ingestions.push(this.onResponse(response).catch(() => { this.stats.failed++; }));
+    });
+  }
+
+  // The user's id as the app itself puts it in API paths (memory only).
+  noteUser(url) {
+    if (this.userId) return;
+    // Only the wallet paths carry it (a UUID); /api/v1/user/<x> also names
+    // endpoints like "me" or "theme" (seen 2026-12-05), so it is not used.
+    const match = /\/api\/v\d\/wallets\/users?\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[/?#]|$)/i.exec(url);
+    if (match) this.userId = match[1];
+  }
+
+  // Only data reads count as page activity. Blocked writes the app keeps
+  // retrying, telemetry and polling of personal endpoints (session checks,
+  // notifications) never go quiet: counting them made every page wait the full
+  // settle timeout (30 s per page and per tab until 2026-12-05).
+  isTracked(request) {
+    try { return this.isGateway(request) && request.method() === 'GET' && ['stored', 'unclassified'].includes(classifyEndpoint(request.url(), 'GET').decision); }
+    catch { return false; }
   }
 
   isGateway(request) {
@@ -79,6 +108,7 @@ export class ResponseRecorder {
     if (!this.isGateway(request)) return;
     const status = response.status();
     const method = request.method();
+    this.noteUser(request.url());
     // Proof of an authorized session: an authenticated gateway call succeeded.
     const hasAuth = !!(await within(request.headerValue('x-auth'), 5000, null));
     if (hasAuth && status >= 200 && status < 300) {
@@ -104,43 +134,60 @@ export class ResponseRecorder {
     let body;
     try { body = await within(response.json(), 20000, undefined); } catch { body = undefined; }
     if (body === undefined) { this.store.inventory(classified.shape, method, 'body_unavailable', status); return; }
-    const result = this.store.ingest({ classified, url: storedUrl(request.url()), body, status, route: this.route, via: 'page' });
+    const headers = paginationOf(request.url()) ? Object.fromEntries(Object.entries(await within(request.allHeaders(), 5000, {}))
+      .filter(([name]) => replayHeaderNames.has(name.toLowerCase()))) : null;
+    this.ingestBody({ url: request.url(), classified, body, status, headers, route: this.route, via: 'page' });
+  }
+
+  // Stores one data response and, when paginated, registers its series so
+  // paginate() continues it. Shared by page responses and direct API reads.
+  ingestBody({ url, classified, body, status, headers, route, via }) {
+    const result = this.store.ingest({ classified, url: storedUrl(url), body, status, route, via });
     this.stats.stored++;
     this.stats.items += result.itemCount;
-    const info = paginationOf(request.url());
+    const info = paginationOf(url);
     if (info) {
-      const headers = Object.fromEntries(Object.entries(await within(request.allHeaders(), 5000, {}))
-        .filter(([name]) => replayHeaderNames.has(name.toLowerCase())));
       const current = this.series.get(info.seriesKey);
       if (!current) {
-        this.series.set(info.seriesKey, { url: request.url(), info, headers, classified, lastCount: result.itemCount,
-          keys: new Set(result.keys), fresh: result.freshKeys.length, route: this.route, done: false, total: result.total,
-          lastLatest: result.latestPublished,
-          firstPosition: info.position });
+        this.series.set(info.seriesKey, { url, info, headers, classified, lastCount: result.itemCount,
+          keys: new Set(result.keys), fresh: result.freshKeys.length, route, done: false, total: result.total,
+          lastLatest: result.latestPublished, firstPosition: info.position });
       } else {
         result.keys.forEach(key => current.keys.add(key));
-        current.headers = headers;
+        if (headers) current.headers = headers;
         current.fresh += result.freshKeys.length;
         current.total ??= result.total;
         current.firstPosition = Math.min(current.firstPosition, info.position);
-        if (info.position > current.info.position) Object.assign(current, { url: request.url(), info, lastCount: result.itemCount, lastLatest: result.latestPublished });
+        if (info.position > current.info.position) Object.assign(current, { url, info, lastCount: result.itemCount, lastLatest: result.latestPublished });
       }
     }
+    return result;
   }
 
   async flush() {
     while (this.ingestions.length) await within(Promise.all(this.ingestions.splice(0)), 30000, null);
   }
 
-  // Waits until the page's gateway reads are quiet, bounded by a timeout.
-  async settle(page, { quietMs, timeoutMs }) {
+  // Waits until the page's data reads are quiet, bounded by a timeout. With
+  // minDataWaitMs, a page that has not loaded any data yet keeps waiting up to
+  // that long (the app may first spend a few seconds on session calls).
+  async settle(page, { quietMs, timeoutMs, minDataWaitMs = null }) {
     const start = Date.now();
+    const dataBefore = this.dataResponses;
     // The quiet window starts now, so requests the page is about to send count.
     this.lastActivity = Math.max(this.lastActivity, start);
     await page.waitForLoadState('domcontentloaded').catch(() => {});
+    let timedOut = true;
     while (Date.now() - start < timeoutMs) {
-      if (!this.pending.size && Date.now() - this.lastActivity >= quietMs) break;
+      const quiet = !this.pending.size && Date.now() - this.lastActivity >= quietMs;
+      const dataOk = minDataWaitMs === null || this.dataResponses > dataBefore || Date.now() - start >= minDataWaitMs;
+      if (quiet && dataOk) { timedOut = false; break; }
       await sleep(250);
+    }
+    if (timedOut) {
+      const pending = [...this.pending].slice(0, 8).map(r => { try { return `${r.method()} ${diagnosticPath(r.url())}`; } catch { return '?'; } });
+      this.log(`Espera da página ${this.route || '?'} atingiu ${Math.round(timeoutMs / 1000)}s: ${this.pending.size} leitura(s) pendente(s) [${pending.join(', ')}], `
+        + `última atividade há ${Math.round((Date.now() - this.lastActivity) / 1000)}s, ${this.dataResponses - dataBefore} resposta(s) de dados.`);
     }
     await this.flush();
     return !this.pending.size;
@@ -310,11 +357,34 @@ async function pageState(page) {
 }
 
 export async function collectSuno({ context, page, config, store, recorder, onProgress = () => {}, log = () => {},
-  fetchPage = (url, options) => context.request.get(url, options) }) {
-  const stats = { pages: 0, pagesFailed: 0, tabsClicked: 0, blocked: 0, pagination: { series: 0, requests: 0, capped: 0 }, sections: {} };
+  fetchPage = (url, options) => context.request.get(url, options), mode = 'browser', plan = null }) {
+  const stats = { mode, pages: 0, pagesFailed: 0, tabsClicked: 0, blocked: 0, pagination: { series: 0, requests: 0, capped: 0 }, sections: {} };
   const issue = (code, detail) => store.issue(code, detail);
   await installGuard(context, config, (shape, method) => { stats.blocked++; store.inventory(shape, method, 'blocked', null); });
   recorder.enabled = true;
+  if (mode === 'api') {
+    const started = Date.now();
+    log(`API direta: repetindo ${plan.entries.length} leituras da varredura ${plan.browserRunId}, ${config.api.concurrency} por vez.`);
+    // The login check returns on the first authorized response; give the app a
+    // moment to make its user-scoped calls (id and fresh headers).
+    for (let waited = 0; waited < 15000 && !(recorder.userId && recorder.authHeaders?.['x-auth']); waited += 250) await sleep(250);
+    const api = await collectViaApi({ plan, fetchPage, recorder, config, log, issue });
+    stats.api = api.stats;
+    if (!api.fallback) {
+      stats.pagination = await paginate(fetchPage, recorder, store, config, issue);
+      for (const section of config.sections) {
+        const gained = api.stats.bySection[section.name] || {};
+        stats.sections[section.name] = { responses: gained, discovered: 0 };
+        const kinds = SECTION_KINDS[section.name] || [];
+        if (kinds.length && !kinds.some(kind => gained[kind])) issue('SECTION_WITHOUT_DATA', { section: section.name, expected: kinds });
+      }
+      log(`API direta: ${api.stats.stored} respostas, ${api.stats.errors} erros, paginação ${stats.pagination.requests} leituras, ${Math.round((Date.now() - started) / 1000)}s.`);
+      return { stats, authLost: false };
+    }
+    stats.mode = 'browser';
+    stats.apiFallback = api.fallback;
+    log(`API direta interrompida (${api.fallback}); seguindo com a varredura no navegador.`);
+  }
   const visited = new Set();
   for (const section of config.sections) {
     const queue = [section.path];
@@ -335,7 +405,7 @@ export async function collectSuno({ context, page, config, store, recorder, onPr
       const startedAt = Date.now();
       try {
         await page.goto(new URL(route, config.baseUrl).href, { waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs });
-        await recorder.settle(page, { quietMs: config.settleQuietMs, timeoutMs: config.settleTimeoutMs });
+        await recorder.settle(page, { quietMs: config.settleQuietMs, timeoutMs: config.settleTimeoutMs, minDataWaitMs: config.settleNoDataMs });
         if (onLoginPage(page)) throw Object.assign(new Error(), { code: 'LOGIN_REQUIRED' });
         // Every page of every collection so far stored at least one response;
         // none means the app had not rendered yet (2026-11-26: /carteiras
@@ -346,7 +416,7 @@ export async function collectSuno({ context, page, config, store, recorder, onPr
             + `(estado ${JSON.stringify(state)}, pendentes ${recorder.pending.size}); recarregando e esperando mais.`);
           await sleep(config.settleQuietMs * 2);
           await page.reload({ waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs }).catch(() => {});
-          await recorder.settle(page, { quietMs: config.settleQuietMs * 2, timeoutMs: config.settleTimeoutMs });
+          await recorder.settle(page, { quietMs: config.settleQuietMs * 2, timeoutMs: config.settleTimeoutMs, minDataWaitMs: config.settleNoDataMs * 2 });
           if (onLoginPage(page)) throw Object.assign(new Error(), { code: 'LOGIN_REQUIRED' });
         }
         const finalRoute = new URL(page.url()).pathname;

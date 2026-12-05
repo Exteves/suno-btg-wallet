@@ -344,3 +344,109 @@ test('missing collection days skip today and days before the first collection', 
   const now = new Date('2026-12-04T15:00:00Z');
   assert.deepEqual(missingDates(['2026-11-29', '2026-11-30', '2026-12-03'], now, 7), ['2026-12-01', '2026-12-02']);
 });
+
+// --- Performance: data-aware settle and direct API mode (2026-12-05) ---
+import { sectionOf, replayPlan, materialize, browserCrawlDue, collectViaApi } from '../src/suno-kb/api-mode.js';
+import { ResponseRecorder } from '../src/suno-kb/collector.js';
+
+const SECTIONS = [{ name: 'relatorios', path: '/relatorios' }, { name: 'carteiras', path: '/carteiras', discoverPrefix: '/carteiras/' },
+  { name: 'cobertura', path: '/carteiras/cobertura-suno' }, { name: 'fundos', path: '/nossos-fundos', discoverPrefix: '/nossos-fundos/' }];
+const GW = 'https://membros-api-gateway.suno.com.br/api/';
+
+test('only data reads count as page activity', () => {
+  const rec = new ResponseRecorder({ store: null });
+  const req = (method, path, type = 'fetch') => ({ method: () => method, url: () => GW + path, resourceType: () => type });
+  assert.equal(rec.isTracked(req('GET', 'v1/wallets/assets?wallet=valor-recomendada')), true);
+  assert.equal(rec.isTracked(req('GET', 'v1/campaigns')), true); // unknown reads may be data
+  assert.equal(rec.isTracked(req('POST', 'v1/user/abc/')), false); // blocked write retried by the app
+  assert.equal(rec.isTracked(req('GET', 'v2/auth/validate-session')), false); // session polling
+  assert.equal(rec.isTracked(req('GET', 'v2/suno/notifications/local-notifications')), false);
+  assert.equal(rec.isTracked({ method: () => 'GET', url: () => 'https://other.example/x', resourceType: () => 'fetch' }), false);
+});
+
+test('section of a route, user id restored only in memory, crawl due weekly', () => {
+  assert.equal(sectionOf('/carteiras/cobertura-suno', SECTIONS), 'cobertura');
+  assert.equal(sectionOf('/carteiras/valor', SECTIONS), 'carteiras');
+  assert.equal(sectionOf('/relatorios', SECTIONS), 'relatorios');
+  assert.equal(materialize(`${GW}v1/wallets/user/[REMOVIDO]/groups?slug=valor`, 'u-1'), `${GW}v1/wallets/user/u-1/groups?slug=valor`);
+  assert.equal(materialize(`${GW}v1/wallets/user/[REMOVIDO]/groups`, null), null);
+  assert.equal(materialize(`${GW}v1/nossos-fundos`, null), `${GW}v1/nossos-fundos`);
+  const plan = { browserRunAt: '2026-12-01T22:00:00Z', entries: [{}] };
+  assert.equal(browserCrawlDue(plan, { now: Date.parse('2026-12-05T22:00:00Z'), everyDays: 7 }), null);
+  assert.match(browserCrawlDue(plan, { now: Date.parse('2026-12-09T22:00:00Z'), everyDays: 7 }), /8 dias/);
+  assert.match(browserCrawlDue(null), /sem varredura/);
+});
+
+function apiFixture() {
+  const store = new KnowledgeStore(':memory:', { now: () => new Date('2026-12-05T12:00:00Z') });
+  store.start('timer');
+  const browserRun = store.runId;
+  const body = { data: [{ ticker: 'AAAA3', id: 'a1' }] };
+  store.ingest({ classified: classifyEndpoint(`${GW}v1/wallets/assets?wallet=valor-recomendada`), url: `${GW}v1/wallets/assets?wallet=valor-recomendada`, body, status: 200, route: '/carteiras/valor', via: 'page' });
+  store.ingest({ classified: classifyEndpoint(`${GW}v1/wallets/user/u-1/groups`), url: `${GW}v1/wallets/user/[REMOVIDO]/groups`, body: { data: [{ id: 'g', name: 'Valor' }] }, status: 200, route: '/carteiras', via: 'page' });
+  store.ingest({ classified: classifyEndpoint(`${GW}v1/nossos-fundos`), url: `${GW}v1/nossos-fundos`, body: { data: [{ id: 'f', name: 'F' }] }, status: 200, route: '/nossos-fundos', via: 'page' });
+  store.finish('captured', {});
+  store.start('timer');
+  return { store, browserRun };
+}
+const apiConfig = { navigationTimeoutMs: 1000, pagination: { delayMs: 0 }, api: { concurrency: 2 } };
+const fakeFetch = (statusFor = () => 200, calls = []) => async (url, options) => {
+  calls.push({ url, xauth: options.headers['x-auth'] });
+  const status = statusFor(url);
+  return { status: () => status, json: async () => (url.includes('fundos') ? { data: [{ id: 'f', name: 'F' }] } : url.includes('groups') ? { data: [{ id: 'g', name: 'Valor' }] } : { data: [{ ticker: 'AAAA3', id: 'a1' }] }) };
+};
+
+test('direct API replays the last crawl with the live session and stores like the page did', async () => {
+  const { store, browserRun } = apiFixture();
+  const plan = replayPlan(store.db, SECTIONS);
+  assert.equal(plan.browserRunId, browserRun);
+  assert.deepEqual(plan.entries.map(e => e.section), ['carteiras', 'carteiras', 'fundos']);
+  assert.deepEqual(plan.entries.map(e => e.sections), [['carteiras'], ['carteiras'], ['fundos']]);
+  const rec = new ResponseRecorder({ store });
+  rec.authHeaders = { 'x-auth': 'live' };
+  rec.userId = 'u-1';
+  const calls = [];
+  const result = await collectViaApi({ plan, fetchPage: fakeFetch(() => 200, calls), recorder: rec, config: apiConfig });
+  assert.equal(result.fallback, undefined);
+  assert.equal(result.stats.stored, 3);
+  assert.ok(calls.every(c => c.xauth === 'live'));
+  assert.ok(calls.some(c => c.url.endsWith('/v1/wallets/user/u-1/groups')));
+  const stored = store.db.prepare("SELECT url, via FROM responses WHERE run_id=? ORDER BY id").all(store.runId);
+  assert.ok(stored.every(r => r.via === 'api' && !r.url.includes('u-1')));
+  assert.equal(store.db.prepare("SELECT count(*) n FROM observations WHERE run_id=? AND kind='wallet_asset'").get(store.runId).n, 1);
+  // An API-only run does not become the next replay source.
+  store.finish('captured', {});
+  assert.equal(replayPlan(store.db, SECTIONS).browserRunId, browserRun);
+  store.close();
+});
+
+test('direct API falls back to the browser on 401, missing user id or an empty section', async () => {
+  const { store } = apiFixture();
+  const plan = replayPlan(store.db, SECTIONS);
+  const rec = () => Object.assign(new ResponseRecorder({ store }), { authHeaders: { 'x-auth': 't' }, userId: 'u-1' });
+  assert.match((await collectViaApi({ plan, fetchPage: fakeFetch(u => u.includes('groups') ? 401 : 200), recorder: rec(), config: apiConfig })).fallback, /401/);
+  assert.match((await collectViaApi({ plan, fetchPage: fakeFetch(), recorder: Object.assign(rec(), { userId: null }), config: apiConfig })).fallback, /usuário/);
+  assert.match((await collectViaApi({ plan, fetchPage: fakeFetch(u => u.includes('fundos') ? 500 : 200), recorder: rec(), config: apiConfig })).fallback, /fundos/);
+  assert.match((await collectViaApi({ plan, fetchPage: fakeFetch(), recorder: Object.assign(rec(), { authHeaders: null }), config: apiConfig })).fallback, /cabeçalhos/);
+  store.close();
+});
+
+test('user id comes only from the wallet path UUID', () => {
+  const rec = new ResponseRecorder({ store: null });
+  rec.noteUser(`${GW}v1/user/me`);
+  rec.noteUser(`${GW}v1/user/theme`);
+  assert.equal(rec.userId, null);
+  rec.noteUser(`${GW}v1/wallets/user/0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0/groups?slug=valor`);
+  assert.equal(rec.userId, '0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0');
+});
+
+test('a URL loaded by several pages counts for each of their sections', () => {
+  const store = new KnowledgeStore(':memory:');
+  store.start('timer');
+  for (const route of ['/relatorios', '/nossos-fundos']) store.ingest({ classified: classifyEndpoint(`${GW}v1/nossos-fundos`), url: `${GW}v1/nossos-fundos`, body: { data: [{ id: 'f' }] }, status: 200, route, via: 'page' });
+  store.finish('captured', {});
+  const plan = replayPlan(store.db, SECTIONS);
+  assert.equal(plan.entries.length, 1);
+  assert.deepEqual(plan.entries[0].sections, ['relatorios', 'fundos']);
+  store.close();
+});
