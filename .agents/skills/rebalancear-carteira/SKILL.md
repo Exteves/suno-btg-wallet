@@ -7,6 +7,10 @@ description: Planejar aportes e revisar posições da carteira BTG à luz das me
 
 Trabalhe na raiz deste projeto, em modo de consulta, conforme AGENTS.md e CONTEXTO.md. O resultado é uma simulação datada. Nunca envie ordens ou modifique carteira, configurações ou metas. Mantenha posições, objetivos, respostas pessoais e simulações salvas exclusivamente em privado/. Não envie esses dados a buscas, serviços ou agentes.
 
+## Antes de tudo: atualizar os dados
+
+A coleta da Suno não é agendada: roda no dia do rebalanceamento. Comece pedindo ao usuário que rode, num terminal, `npm run suno:atualizar` (traz tudo o que mudou desde a última coleta: relatórios, eventos de carteira, conteúdos pendentes e a posição atual de carteiras, cobertura e fundos; abre o login se a sessão tiver caído) e `npm run btg:carteira` (foto da carteira). Confira com `npm run daily:status` que a coleta de hoje terminou completa. Posições diárias da Suno de dias sem coleta não são recuperáveis: só existe a posição atual.
+
 ## Ferramentas (use-as em vez de calcular à mão)
 
 - `npm run carteira:simular -- privado/aportes/<rodada>.json [--evidencias] [--salvar] [--json]`: orçamento, lacunas por classe, quantidades, valores, caixa restante e pesos antes/depois, em centavos e determinísticos. Desconta o débito em trânsito uma única vez, ignora créditos futuros, marca preço inferido da posição como **estimado** e título sem oferta como **condicional**, deixa ação nova **pendente** sem decisão registrada. Toda conta do plano final sai daqui; ao trocar uma candidata, rode de novo. Informe `suno_run_id` (a coleta usada) e `price_date` de cada preço. Avisos de dado velho (foto, preço, coleta parcial ou anterior, evidência antiga) precisam ser resolvidos ou declarados ao usuário antes do plano final.

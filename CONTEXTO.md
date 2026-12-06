@@ -1,5 +1,16 @@
 # Contexto — 2026-11-02
 
+## Coleta Suno sob demanda — 2026-12-06
+
+Pedido: desligar o agendamento e coletar só no dia do rebalanceamento, trazendo
+tudo o que estiver desatualizado. suno-daily.timer e suno-alerta.timer desligados
+(`npm run schedule:off`; units mantidas) e tarefa do Windows "Suno - manter WSL
+ativo" removida. Novo `npm run suno:atualizar` (daily --catch-up --wait-login 15):
+baixa todo o conteúdo pendente, log das novidades desde a última coleta. Cumulativos
+(relatórios, eventos) já recuperam pausas pela paginação; snapshots diários de dias
+sem coleta não são recuperáveis. Skill e AGENTS.md atualizados. Sessão estava
+deslogada desde 05/12 (execução 29); próxima execução pede login.
+
 ## Desempenho da coleta Suno — 2026-12-05
 
 Cada página batia o limite de 30 s (+30 s por aba): a espera contava escritas

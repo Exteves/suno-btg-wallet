@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, statSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { privatePath } from './privacy.js';
-import { readHealth, alertFor, STALE_HOURS } from './suno-kb/health.js';
+import { readHealth, alertFor } from './suno-kb/health.js';
 import { readSessionMeta } from './suno-kb/session-meta.js';
 import { readFileSync } from 'node:fs';
 import { loadDailyConfig } from './suno-kb/config.js';
@@ -25,7 +25,8 @@ for (const r of health.recent) {
   console.log(`  #${r.id}  ${fmt(r.started_at).padEnd(20)} ${r.trigger.padEnd(7)} ${(statusLabel[r.status] || r.status).padEnd(17)}${minutes === null ? '' : `${minutes} min`}`);
 }
 const hours = Math.round(health.hoursSinceData);
-console.log(`\nÚltima coleta com dados: ${fmt(health.lastData)}${health.stale ? `  ⚠ há mais de ${STALE_HOURS}h` : ` (há ${hours}h)`}`);
+const age = hours >= 48 ? `há ${Math.floor(hours / 24)} dias` : `há ${hours}h`;
+console.log(`\nÚltima coleta com dados: ${fmt(health.lastData)} (${age}). Sob demanda: "npm run suno:atualizar" no dia do rebalanceamento.`);
 if (health.missingDates.length) console.log(`Dias sem coleta (últimos 14): ${health.missingDates.map(d => d.slice(8, 10) + '/' + d.slice(5, 7)).join(', ')}`);
 console.log(`Base: ${health.totals.reports} relatórios; no último dia, ${health.totals.wallet_positions} posições de carteira, `
   + `${health.totals.coverage_daily} ativos na cobertura, ${health.totals.funds_daily} fundos. SQLite ${mb(health.dbBytes)}.`);
@@ -43,9 +44,10 @@ if (health.content) {
 
 const prop = name => run('systemctl', ['--user', 'show', 'suno-daily.timer', '-p', name, '--value']);
 const [active, next] = [prop('ActiveState'), prop('NextElapseUSecRealtime')];
-console.log(`\nAgendamento (systemd): ${active === 'active' ? `ativo, próxima execução ${next || '—'}` : 'inativo — rode "npm run schedule:install"'}`);
-const task = run('/mnt/c/Windows/System32/schtasks.exe', ['/Query', '/TN', 'Suno - manter WSL ativo']);
-console.log(`Tarefa do Windows que mantém o WSL ativo: ${task ? 'instalada' : 'não encontrada — rode "npm run schedule:windows"'}`);
+const scheduled = active === 'active';
+console.log(`\nAgendamento: ${scheduled ? `coleta diária ativa, próxima ${next || '—'}` : 'desligado (coleta sob demanda)'}`);
+const task = scheduled ? run('/mnt/c/Windows/System32/schtasks.exe', ['/Query', '/TN', 'Suno - manter WSL ativo']) : null;
+if (scheduled) console.log(`Tarefa do Windows que mantém o WSL ativo: ${task ? 'instalada' : 'não encontrada — rode "npm run schedule:windows"'}`);
 
 const vaultPath = privatePath('privado/auth/suno.session.enc.json');
 const meta = readSessionMeta(privatePath('privado/auth/suno.session.meta.json'));
@@ -55,9 +57,10 @@ else if (meta?.login_expires_at) {
   console.log(`Sessão Suno: login expira em ${fmt(meta.login_expires_at)} (${hours <= 0 ? 'EXPIRADO' : hours < 48 ? `faltam ${Math.round(hours)}h — renove com "npm run suno:login"` : `${Math.floor(hours / 24)} dias`}). `
     + 'São 7 dias a partir do login; a coleta diária não estende.');
 } else console.log(`Sessão Suno: salva em ${fmt(statSync(vaultPath).mtime)}; data de expiração do login desconhecida até a próxima coleta.`);
-const alert = alertFor(health, meta);
+// Late data is expected when collecting on demand; only the schedule alerts on it.
+const alert = scheduled ? alertFor(health, meta) : null;
 if (alert) console.log(`⚠ ${alert.title}: ${alert.message}`);
 try {
   const last = JSON.parse(readFileSync(privatePath('privado/run/alerta-suno.json'), 'utf8'));
-  console.log(`Último alerta: ${fmt(last.at)} "${last.title}"${last.delivered ? '' : ' — NÃO entregue no Windows (nova tentativa no próximo horário)'}`);
+  if (scheduled) console.log(`Último alerta: ${fmt(last.at)} "${last.title}"${last.delivered ? '' : ' — NÃO entregue no Windows (nova tentativa no próximo horário)'}`);
 } catch { /* no alert yet */ }

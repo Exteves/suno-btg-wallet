@@ -7,7 +7,8 @@ alterar carteira/configurações. Distinguir posições pessoais de recomendaç�
 Registrar fontes, datas e incertezas. Não inventar saldos, cotações ou disponibilidade.
 Relatórios Suno: o usuário só quer os publicados a partir de 2026-11-23
 (`reportsSince` em suno-daily.config.json). Não baixar histórico anterior
-(listas ou conteúdo) sem pedido explícito.
+(listas ou conteúdo) sem pedido explícito. Coleta Suno sob demanda (sem agendamento,
+pedido de 2026-12-06): `npm run suno:atualizar` no dia do rebalanceamento.
 
 Manter contexto nesta pasta, sem memória ou skills globais. Dados financeiros
 pessoais somente em `privado/`, fora do versionamento. Nunca gravar senhas,

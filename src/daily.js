@@ -87,7 +87,7 @@ try {
     db: { type: 'string', default: 'privado/suno-conhecimento.sqlite' },
     full: { type: 'boolean' }, trigger: { type: 'string', default: 'manual' },
     'browser-path': { type: 'string' }, headless: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
-    'wait-login': { type: 'string' }, relogin: { type: 'boolean' }, navegador: { type: 'boolean' },
+    'wait-login': { type: 'string' }, relogin: { type: 'boolean' }, navegador: { type: 'boolean' }, 'catch-up': { type: 'boolean' },
     reindex: { type: 'boolean' },
     'content-only': { type: 'boolean' }, 'content-limit': { type: 'string' },
   } });
@@ -95,6 +95,7 @@ try {
     console.log('Uso: npm run daily [-- --full] [--db privado/suno-conhecimento.sqlite] [--config suno-daily.config.json]');
     console.log('--reindex recalcula itens e observações a partir das respostas brutas já gravadas (sem navegador).');
     console.log('--wait-login N espera até N minutos pelo login manual na janela, sem terminal interativo.');
+    console.log('--catch-up coleta sob demanda: tudo o que mudou desde a última coleta, inclusive todo o conteúdo pendente (npm run suno:atualizar).');
     console.log('--navegador força a varredura completa no navegador (sem a API direta).');
     console.log('--relogin ignora a sessão salva e abre o login (renova os 7 dias do login da Suno antes de expirar).');
     console.log('--full percorre novamente todas as páginas de relatórios e eventos, não só as novidades.');
@@ -111,8 +112,10 @@ try {
   let config;
   try { config = await loadDailyConfig(values.config); } catch { throw new AppError('CONFIG_INVALID'); }
   const contentOnly = !!values['content-only'];
+  // On demand (catch-up) there is no next day: download every pending content.
+  const catchUp = !!values['catch-up'];
   const contentLimit = values['content-limit'] !== undefined ? Number(values['content-limit'])
-    : contentOnly ? config.content.maxPerContentRun : config.content.maxPerRun;
+    : contentOnly || catchUp ? config.content.maxPerContentRun : config.content.maxPerRun;
   if (!Number.isInteger(contentLimit) || contentLimit < 0) throw new AppError('CLI_USAGE');
   if (values.reindex) {
     // Offline: recomputes items/observations from stored raw responses.
@@ -124,7 +127,7 @@ try {
   if (!releaseLock) { log('Outra coleta diária está em andamento.'); process.exitCode = EXIT.locked; }
   else {
     const runTimer = setTimeout(() => { log('Tempo máximo da execução atingido; encerrando o navegador.'); shuttingDown = true; void browser?.close().catch(() => {}); },
-      (contentOnly ? config.content.contentRunTimeoutMinutes : config.runTimeoutMinutes) * 60000);
+      (contentOnly || catchUp ? Math.max(config.content.contentRunTimeoutMinutes, config.runTimeoutMinutes) : config.runTimeoutMinutes) * 60000);
     runTimer.unref();
     setStage('abrindo sessão');
     const keyring = new SecretServiceKeyring();
@@ -248,8 +251,10 @@ try {
     } else {
       const meta = await saveSession(await context.storageState());
       log(`Sessão confirmada por resposta autorizada da API e salva criptografada. Login da Suno expira em ${meta.login_expires_at || 'data desconhecida'}.`);
+      const previous = store.db.prepare(`SELECT max(started_at) at FROM runs WHERE status IN ('captured','partial')`).get().at;
       const runId = store.start(values.trigger);
       log(`Execução ${runId} (${store.date}) iniciada${values.full ? ' em modo completo' : ''}.`);
+      if (previous) log(`Última coleta com dados: ${previous.slice(0, 16).replace('T', ' ')} UTC (${Math.floor((Date.now() - Date.parse(previous)) / 86400000)} dia(s)). Listas cumulativas seguem até o que já é conhecido.`);
       const plan = replayPlan(store.db, config.sections);
       const why = values.navegador ? 'pedida com --navegador' : values.full ? 'modo completo' : !config.api.enabled ? 'API direta desativada'
         : browserCrawlDue(plan, { everyDays: config.api.browserEveryDays });
@@ -284,6 +289,10 @@ try {
       if (result.authLost) await forgetSession();
       else if (!shuttingDown) await context.storageState().then(saveSession).catch(() => {});
       console.log(JSON.stringify({ runId, date: store.date, status, ...summary }, null, 2));
+      const fresh = Object.fromEntries(store.db.prepare('SELECT kind, count(*) n FROM items WHERE first_run_id=? GROUP BY kind').all(runId).map(r => [r.kind, r.n]));
+      const pendingNow = store.contentCounts(config.reportsSince).pendente || 0;
+      log(`Atualizado: ${fresh.report || 0} relatórios novos, ${fresh.wallet_event || 0} eventos de carteira novos, `
+        + `${content.stats?.ok || 0} conteúdos baixados, carteiras/cobertura/fundos na posição de hoje.${pendingNow ? ` Ainda pendentes: ${pendingNow} conteúdos.` : ''}`);
       process.exitCode = result.authLost ? EXIT.login : EXIT[status];
     }
     clearTimeout(runTimer);

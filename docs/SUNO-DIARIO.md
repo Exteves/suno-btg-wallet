@@ -17,6 +17,25 @@ ou rota. A primeira coleta percorre todo o histórico de relatórios; as seguint
 param assim que uma página só traz relatórios já conhecidos
 (`npm run daily:full` refaz o percurso completo).
 
+## Sob demanda (desde 06/12/2026)
+
+O agendamento está desligado (`npm run schedule:off`): a coleta roda só no dia do
+rebalanceamento.
+
+```sh
+npm run suno:atualizar   # tudo o que mudou desde a última coleta
+npm run daily:status     # confere o resultado
+```
+
+`suno:atualizar` (= `daily.js --catch-up --wait-login 15`) usa a sessão salva ou
+abre o login e espera até 15 min. Relatórios e eventos de carteira são
+cumulativos: a paginação segue até alcançar o que já está na base, então uma pausa
+de semanas é recuperada (respeitando `reportsSince`). Todo conteúdo de relatório
+pendente é baixado na mesma execução. Carteiras, cobertura e fundos vêm na posição
+de hoje; posições diárias dos dias sem coleta não existem mais na Suno. No fim, o
+log resume as novidades. Para voltar ao agendamento: `npm run schedule:install`
+(e `npm run schedule:windows` para manter o WSL ativo).
+
 ## Agendamento e como não esquecer
 
 Três peças, instaladas uma vez:
